@@ -1,0 +1,581 @@
+<title>Orbit Slingshot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<style>
+  /* Layout: one full-screen canvas (the flight plot) with a thin HUD strip on top and a control strip at the bottom.
+     Look: a flight-dynamics console. Navy plotting field, pale-blue predicted path, orange ship, magenta target. */
+  :root {
+    --space: #070b18;
+    --space-2: #0d1430;
+    --grid: rgba(120, 150, 220, 0.07);
+    --ink: #dfe7ff;
+    --dim: #8391b8;
+    --path: #8fd3ff;
+    --ship: #ff9a3c;
+    --target: #ff4fa3;
+    --good: #5be3a1;
+    --bad: #ff5d5d;
+    --panel: rgba(13, 20, 48, 0.86);
+    --line: rgba(143, 211, 255, 0.22);
+    --display: "Chakra Petch", "Segoe UI", system-ui, sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; }
+  body {
+    background: var(--space);
+    color: var(--ink);
+    font-family: var(--display);
+    overflow: hidden;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .hud {
+    position: fixed; top: 0; left: 0; right: 0;
+    padding: calc(env(safe-area-inset-top, 0px) + 10px) max(14px, env(safe-area-inset-right, 0px)) 10px max(14px, env(safe-area-inset-left, 0px));
+    display: flex; align-items: center; gap: 12px;
+    pointer-events: none;
+    background: linear-gradient(var(--space) 30%, transparent);
+  }
+  .hud .lvl { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .hud .num { font-family: var(--mono); font-size: 11px; color: var(--dim); letter-spacing: 0.12em; text-transform: uppercase; }
+  .hud .name { font-size: 18px; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fuel { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .fuel .val { font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .fuel .val b { font-weight: 600; color: var(--ship); }
+  .bar { width: 120px; height: 6px; border-radius: 3px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 100%; background: var(--ship); transform-origin: left; transition: transform 0.15s; }
+
+  .controls {
+    position: fixed; left: 0; right: 0; bottom: 0;
+    padding: 10px max(14px, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + 12px) max(14px, env(safe-area-inset-left, 0px));
+    display: flex; gap: 10px; justify-content: center;
+    background: linear-gradient(transparent, var(--space) 60%);
+  }
+  button {
+    font: 600 14px var(--display);
+    letter-spacing: 0.04em;
+    color: var(--ink);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    min-height: 44px; padding: 0 16px;
+    cursor: pointer;
+  }
+  button:active { transform: translateY(1px); }
+  button:focus-visible { outline: 2px solid var(--path); outline-offset: 2px; }
+  button.primary { background: var(--ship); color: #1a0d00; border-color: var(--ship); }
+  button[aria-pressed="true"] { border-color: var(--path); color: var(--path); }
+
+  .hint {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    top: calc(env(safe-area-inset-top, 0px) + 64px);
+    width: min(92vw, 440px);
+    font: 400 13px/1.45 var(--mono); color: var(--dim); text-align: center;
+    pointer-events: none;
+    transition: opacity 0.4s;
+  }
+
+  .card {
+    position: fixed; inset: 0; display: grid; place-items: center;
+    padding: 24px max(16px, env(safe-area-inset-right, 0px)) 24px max(16px, env(safe-area-inset-left, 0px));
+    background: rgba(4, 7, 16, 0.55);
+    -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+  }
+  .card .box {
+    width: min(100%, 380px);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+    padding: 22px; display: flex; flex-direction: column; gap: 14px; text-align: center;
+  }
+  .card h2 { margin: 0; font-size: 26px; letter-spacing: 0.02em; text-wrap: balance; }
+  .card p { margin: 0; font: 400 13px/1.5 var(--mono); color: var(--dim); }
+  .card .stars { font-size: 30px; letter-spacing: 6px; color: var(--ship); }
+  .card .stars span { opacity: 0.18; }
+  .card .row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .card .stat { font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; color: var(--ink); }
+
+  .levels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .levels button { min-height: 72px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px; }
+  .levels button .n { font-size: 22px; }
+  .levels button .s { font-size: 12px; color: var(--ship); letter-spacing: 2px; }
+  .levels button:disabled { opacity: 0.35; cursor: default; }
+  .brand { font-size: 13px; color: var(--dim); letter-spacing: 0.3em; text-transform: uppercase; }
+
+  @media (prefers-reduced-motion: reduce) { .hint, .bar i { transition: none; } }
+</style>
+
+<canvas id="game" aria-label="Orbit Slingshot flight plot"></canvas>
+
+<div class="hud">
+  <div class="lvl"><span class="num" id="lvlNum">Mission 1</span><span class="name" id="lvlName">First Burn</span></div>
+  <div class="fuel">
+    <span class="val">Δv left <b id="fuelVal">0</b> m/s</span>
+    <div class="bar"><i id="fuelBar"></i></div>
+  </div>
+</div>
+<div class="hint" id="hint"></div>
+
+<div class="controls">
+  <button id="btnLevels" type="button">Missions</button>
+  <button id="btnReset" type="button">Retry</button>
+  <button id="btnSpeed" type="button" aria-pressed="false">Speed 1×</button>
+</div>
+
+<div class="card" id="card" hidden><div class="box" id="cardBox"></div></div>
+
+<script>
+// CORE START: physics and levels, no DOM. tests/levels.test.mjs loads this block to check every mission is solvable.
+const DT = 1 / 240;            // physics step (s)
+const DV_SCALE = 10;           // world units/s shown as m/s
+const MAX_BURN = 320;          // biggest single burn (world units/s)
+const FLIGHT_LIMIT = 30;       // seconds of coasting before the mission is lost
+const WORLD = { w: 1000, h: 1500 };
+
+// Planets are fixed. gm = G*M in world units^3/s^2; circular orbit speed at r is sqrt(gm / r).
+// start.orbit: the ship begins in a circular orbit around planets[orbit.planet] (time runs from the start).
+const LEVELS = [
+  {
+    name: "First Burn",
+    hint: "Pull back from the ship and let go to burn the other way. Time freezes while you aim.",
+    planets: [{ name: "Io-7", x: 800, y: 760, r: 34, gm: 1.2e6, hue: 28 }],
+    start: { x: 500, y: 1250 },
+    target: { x: 500, y: 300, r: 55 },
+    fuel: 400, par: 80,
+  },
+  {
+    name: "Bend It",
+    hint: "Gravity curves your path. Aim past the planet and let it pull you in.",
+    planets: [{ name: "Kepler", x: 500, y: 760, r: 110, gm: 6e6, hue: 205 }],
+    start: { x: 500, y: 1330 },
+    target: { x: 500, y: 190, r: 55 },
+    fuel: 450, par: 140,
+  },
+  {
+    name: "Hohmann",
+    hint: "You're in orbit. One small burn along your motion raises the far side of the orbit. Reach the ring at the top.",
+    planets: [{ name: "Tsiolkovsky", x: 500, y: 750, r: 80, gm: 8e6, hue: 165 }],
+    start: { orbit: { planet: 0, radius: 180, angle: 90, dir: 1 } },
+    target: { x: 500, y: 330, r: 45 },
+    fuel: 120, par: 48,
+  },
+  {
+    name: "Gravity Assist",
+    hint: "Not enough fuel to go straight. Swing close past Vesta and borrow its pull.",
+    planets: [{ name: "Vesta", x: 640, y: 760, r: 95, gm: 9e6, hue: 300 }],
+    start: { x: 860, y: 1350 },
+    target: { x: 860, y: 160, r: 50 },
+    fuel: 300, par: 160,
+  },
+  {
+    name: "Twin Wells",
+    hint: "Both planets sit on the straight line to the ring. Weave between their pulls.",
+    planets: [
+      { name: "Castor", x: 640, y: 560, r: 72, gm: 5e6, hue: 18 },
+      { name: "Pollux", x: 400, y: 1020, r: 80, gm: 5e6, hue: 220 },
+    ],
+    start: { x: 150, y: 1350 },
+    target: { x: 850, y: 200, r: 50 },
+    fuel: 350, par: 115,
+  },
+  {
+    name: "Transfer Window",
+    hint: "Leave orbit and reach the ring above Ceres. Timing matters: burn at the right point in your orbit.",
+    planets: [
+      { name: "Terra", x: 320, y: 1130, r: 70, gm: 6e6, hue: 200 },
+      { name: "Ceres", x: 690, y: 400, r: 55, gm: 3e6, hue: 40 },
+    ],
+    start: { orbit: { planet: 0, radius: 150, angle: 270, dir: 1 } },
+    target: { x: 690, y: 240, r: 42 },
+    fuel: 260, par: 60,
+  },
+];
+
+/** Ship state at the start of a level: position, velocity, and whether time runs before the first burn. */
+function startState(level) {
+  const o = level.start.orbit;
+  if (!o) return { x: level.start.x, y: level.start.y, vx: 0, vy: 0, docked: true };
+  const p = level.planets[o.planet];
+  const a = (o.angle * Math.PI) / 180;
+  const v = Math.sqrt(p.gm / o.radius);
+  // Position on the circle (y down), velocity perpendicular to the radius.
+  return { x: p.x + o.radius * Math.cos(a), y: p.y + o.radius * Math.sin(a), vx: -Math.sin(a) * v * o.dir, vy: Math.cos(a) * v * o.dir, docked: false };
+}
+
+/** Semi-implicit Euler: update velocity from gravity, then position. Stable for orbits at this step size. */
+function step(s, planets, dt) {
+  let ax = 0, ay = 0;
+  for (const p of planets) {
+    const dx = p.x - s.x, dy = p.y - s.y;
+    const r2 = dx * dx + dy * dy;
+    const r = Math.sqrt(r2);
+    const a = p.gm / r2;
+    ax += (a * dx) / r;
+    ay += (a * dy) / r;
+  }
+  s.vx += ax * dt;
+  s.vy += ay * dt;
+  s.x += s.vx * dt;
+  s.y += s.vy * dt;
+}
+
+/** What the ship has hit right now: a planet, the target, the edge of space, or nothing. */
+function outcome(s, level) {
+  for (const p of level.planets) {
+    const dx = s.x - p.x, dy = s.y - p.y;
+    if (dx * dx + dy * dy < p.r * p.r) return { type: "crash", planet: p };
+  }
+  const t = level.target;
+  if ((s.x - t.x) ** 2 + (s.y - t.y) ** 2 < t.r * t.r) return { type: "target" };
+  const m = 450;
+  if (s.x < -m || s.y < -m || s.x > WORLD.w + m || s.y > WORLD.h + m) return { type: "lost" };
+  return null;
+}
+
+/** Fly a copy of the ship forward for `seconds`; returns the sampled path and how it ends. */
+function predict(level, s0, seconds, dt = 1 / 120) {
+  const s = { ...s0 };
+  const pts = [];
+  const n = Math.round(seconds / dt);
+  for (let i = 0; i < n; i++) {
+    step(s, level.planets, dt);
+    if (i % 3 === 0) pts.push(s.x, s.y);
+    const o = outcome(s, level);
+    if (o) { pts.push(s.x, s.y); return { pts, end: o, t: (i + 1) * dt }; }
+  }
+  return { pts, end: null, t: seconds };
+}
+
+/** Drag length in screen pixels -> burn size. Squared, so short drags give the fine control small burns need. */
+function burnSize(dragPx) {
+  if (dragPx < 8) return 0;
+  return Math.min(MAX_BURN, MAX_BURN * (Math.min(dragPx, 230) / 230) ** 2);
+}
+
+function starsFor(dvUsed, par) {
+  return dvUsed <= par ? 3 : dvUsed <= par * 1.5 ? 2 : 1;
+}
+// CORE END
+</script>
+
+<script>
+(() => {
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const $ = (id) => document.getElementById(id);
+  const css = getComputedStyle(document.documentElement);
+  const C = Object.fromEntries(["space", "space-2", "grid", "ink", "dim", "path", "ship", "target", "good", "bad"].map((k) => [k, css.getPropertyValue(`--${k}`).trim()]));
+  const fmt = (n) => Math.round(n * DV_SCALE).toLocaleString("en-US");
+
+  // ---------------------------------------------------------------- progress (per device)
+  const STORE = "orbit-slingshot:v1";
+  let progress = {};
+  try { progress = JSON.parse(localStorage.getItem(STORE) || "{}") || {}; } catch { progress = {}; }
+  const save = () => { try { localStorage.setItem(STORE, JSON.stringify(progress)); } catch {} };
+  const unlocked = (i) => i === 0 || Boolean(progress[i - 1]);
+
+  // ---------------------------------------------------------------- state
+  let levelIndex = 0, level, ship, fuel, dvUsed, phase, coast, trail, aim, speed = 1, result, hintTimer;
+  let view = { scale: 1, ox: 0, oy: 0 };
+  const stars = Array.from({ length: 160 }, (_, i) => {
+    const r = Math.sin(i * 12.9898) * 43758.5453;
+    const q = Math.sin(i * 78.233) * 12345.678;
+    return { x: (r - Math.floor(r)) * WORLD.w * 1.6 - WORLD.w * 0.3, y: (q - Math.floor(q)) * WORLD.h * 1.4 - WORLD.h * 0.2, b: 0.25 + ((i * 37) % 10) / 14 };
+  });
+
+  function load(i) {
+    levelIndex = i;
+    level = LEVELS[i];
+    ship = startState(level);
+    fuel = level.fuel;
+    dvUsed = 0;
+    coast = 0;
+    trail = [];
+    aim = null;
+    result = null;
+    phase = ship.docked ? "ready" : "flying";
+    $("lvlNum").textContent = `Mission ${i + 1} of ${LEVELS.length}`;
+    $("lvlName").textContent = level.name;
+    $("hint").textContent = level.hint;
+    $("hint").style.opacity = 1;
+    clearTimeout(hintTimer);
+    hideCard();
+    updateFuel();
+  }
+
+  function updateFuel() {
+    $("fuelVal").textContent = fmt(fuel);
+    $("fuelBar").style.transform = `scaleX(${Math.max(0, fuel / level.fuel)})`;
+  }
+
+  // ---------------------------------------------------------------- view: fit the 1000 x 1500 world inside the screen
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth, h = window.innerHeight;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const top = 70, bottom = 78; // keep the HUD and buttons off the plot
+    const scale = Math.min((w - 16) / WORLD.w, (h - top - bottom) / WORLD.h);
+    view = { scale, ox: (w - WORLD.w * scale) / 2, oy: top + (h - top - bottom - WORLD.h * scale) / 2, w, h };
+  }
+  const sx = (x) => view.ox + x * view.scale;
+  const sy = (y) => view.oy + y * view.scale;
+
+  // ---------------------------------------------------------------- input: pull back anywhere, release to burn
+  canvas.addEventListener("pointerdown", (e) => {
+    if (phase === "done" || fuel <= 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    aim = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, id: e.pointerId };
+    $("hint").style.opacity = 0;
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!aim || e.pointerId !== aim.id) return;
+    aim.x = e.clientX;
+    aim.y = e.clientY;
+  });
+  const release = (e) => {
+    if (!aim || e.pointerId !== aim.id) return;
+    const b = currentBurn();
+    aim = null;
+    if (!b) return;
+    ship.vx += b.vx;
+    ship.vy += b.vy;
+    fuel -= b.dv;
+    dvUsed += b.dv;
+    coast = 0;
+    ship.docked = false;
+    phase = "flying";
+    updateFuel();
+  };
+  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointercancel", () => (aim = null));
+
+  /** The burn the current drag describes: opposite the pull, capped by the fuel left. */
+  function currentBurn() {
+    if (!aim) return null;
+    const dx = aim.x - aim.x0, dy = aim.y - aim.y0;
+    const len = Math.hypot(dx, dy);
+    const dv = Math.min(burnSize(len), fuel);
+    if (dv <= 0) return null;
+    return { dv, vx: (-dx / len) * dv, vy: (-dy / len) * dv };
+  }
+
+  // ---------------------------------------------------------------- buttons and cards
+  $("btnReset").addEventListener("click", () => load(levelIndex));
+  $("btnSpeed").addEventListener("click", () => {
+    speed = speed === 1 ? 3 : 1;
+    $("btnSpeed").textContent = `Speed ${speed}×`;
+    $("btnSpeed").setAttribute("aria-pressed", String(speed !== 1));
+  });
+  $("btnLevels").addEventListener("click", showLevels);
+
+  function showCard(html) {
+    $("cardBox").innerHTML = html;
+    $("card").hidden = false;
+  }
+  function hideCard() { $("card").hidden = true; }
+
+  function starRow(n) {
+    return `<div class="stars" aria-label="${n} of 3 stars">${[0, 1, 2].map((i) => (i < n ? "★" : "<span>★</span>")).join("")}</div>`;
+  }
+
+  function showLevels() {
+    showCard(`
+      <div class="brand">Orbit Slingshot</div>
+      <h2>Missions</h2>
+      <div class="levels">${LEVELS.map((l, i) => `
+        <button type="button" data-level="${i}" ${unlocked(i) ? "" : "disabled"} aria-label="Mission ${i + 1}: ${l.name}">
+          <span class="n">${i + 1}</span><span class="s">${progress[i] ? "★".repeat(progress[i]) : unlocked(i) ? "·" : "locked"}</span>
+        </button>`).join("")}</div>
+      <p>Stars come from fuel: use less Δv than par for ★★★.</p>
+      <div class="row"><button type="button" id="cardClose">Back</button></div>`);
+    $("cardBox").querySelectorAll("[data-level]").forEach((b) => b.addEventListener("click", () => load(Number(b.dataset.level))));
+    $("cardClose").addEventListener("click", hideCard);
+  }
+
+  function finish(o) {
+    phase = "done";
+    if (o.type === "target") {
+      const n = starsFor(dvUsed, level.par);
+      progress[levelIndex] = Math.max(progress[levelIndex] || 0, n);
+      save();
+      const last = levelIndex === LEVELS.length - 1;
+      showCard(`
+        <div class="brand">Mission ${levelIndex + 1} complete</div>
+        <h2>${level.name}</h2>
+        ${starRow(n)}
+        <div class="stat">Δv used ${fmt(dvUsed)} m/s · par ${fmt(level.par)} m/s</div>
+        <div class="row">
+          <button type="button" id="cardRetry">Retry</button>
+          ${last ? `<button type="button" class="primary" id="cardLevels">All missions</button>` : `<button type="button" class="primary" id="cardNext">Next mission</button>`}
+        </div>`);
+      $("cardRetry").addEventListener("click", () => load(levelIndex));
+      $("cardNext")?.addEventListener("click", () => load(levelIndex + 1));
+      $("cardLevels")?.addEventListener("click", showLevels);
+    } else {
+      const why = o.type === "crash" ? `You hit ${o.planet.name}.` : o.type === "lost" ? "You flew off the plot." : "You ran out of time coasting.";
+      showCard(`
+        <div class="brand">Mission failed</div>
+        <h2>${o.type === "crash" ? "Impact" : "Lost in space"}</h2>
+        <p>${why} The dotted line shows where a burn will take you before you let go.</p>
+        <div class="row"><button type="button" class="primary" id="cardRetry">Retry</button><button type="button" id="cardLevels">Missions</button></div>`);
+      $("cardRetry").addEventListener("click", () => load(levelIndex));
+      $("cardLevels").addEventListener("click", showLevels);
+    }
+  }
+
+  // ---------------------------------------------------------------- loop
+  let last = performance.now();
+  function frame(now) {
+    const elapsed = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    // Time stands still while aiming, before the first burn on a docked start, and after the mission ends.
+    if (phase === "flying" && !aim) {
+      const steps = Math.round((elapsed * speed) / DT);
+      for (let i = 0; i < steps; i++) {
+        step(ship, level.planets, DT);
+        coast += DT;
+        if (i % 8 === 0) { trail.push(ship.x, ship.y); if (trail.length > 1200) trail.splice(0, 2); }
+        const o = outcome(ship, level) || (coast > FLIGHT_LIMIT ? { type: "timeout" } : null);
+        if (o) { finish(o); break; }
+      }
+    }
+    draw(now / 1000);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------------------------------------------------------------- drawing
+  function draw(t) {
+    const { w, h, scale } = view;
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, C["space-2"]);
+    bg.addColorStop(1, C.space);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Stars, then the plotting grid (100-unit squares) over the playfield.
+    for (const s of stars) {
+      ctx.fillStyle = `rgba(220,230,255,${s.b * 0.5})`;
+      ctx.fillRect(sx(s.x), sy(s.y), 1.4, 1.4);
+    }
+    ctx.strokeStyle = C.grid;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 0; x <= WORLD.w; x += 100) { ctx.moveTo(sx(x), sy(0)); ctx.lineTo(sx(x), sy(WORLD.h)); }
+    for (let y = 0; y <= WORLD.h; y += 100) { ctx.moveTo(sx(0), sy(y)); ctx.lineTo(sx(WORLD.w), sy(y)); }
+    ctx.stroke();
+
+    // Planets: a faint gravity halo, the body, and its name.
+    for (const p of level.planets) {
+      const halo = ctx.createRadialGradient(sx(p.x), sy(p.y), p.r * scale, sx(p.x), sy(p.y), p.r * scale * 3.2);
+      halo.addColorStop(0, `hsla(${p.hue},70%,60%,0.16)`);
+      halo.addColorStop(1, `hsla(${p.hue},70%,60%,0)`);
+      ctx.fillStyle = halo;
+      ctx.beginPath(); ctx.arc(sx(p.x), sy(p.y), p.r * scale * 3.2, 0, Math.PI * 2); ctx.fill();
+      const body = ctx.createRadialGradient(sx(p.x - p.r * 0.35), sy(p.y - p.r * 0.35), p.r * scale * 0.1, sx(p.x), sy(p.y), p.r * scale);
+      body.addColorStop(0, `hsl(${p.hue},65%,68%)`);
+      body.addColorStop(1, `hsl(${p.hue},55%,24%)`);
+      ctx.fillStyle = body;
+      ctx.beginPath(); ctx.arc(sx(p.x), sy(p.y), p.r * scale, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = C.dim;
+      ctx.font = `600 ${Math.max(10, 12 * scale * 2)}px ${css.getPropertyValue("--mono")}`;
+      ctx.textAlign = "center";
+      ctx.fillText(p.name.toUpperCase(), sx(p.x), sy(p.y + p.r) + 14);
+    }
+
+    // Target: a slowly turning dashed ring.
+    const tg = level.target;
+    ctx.save();
+    ctx.translate(sx(tg.x), sy(tg.y));
+    ctx.rotate(t * 0.6);
+    ctx.strokeStyle = C.target;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath(); ctx.arc(0, 0, tg.r * scale, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+    ctx.setLineDash([]);
+    ctx.fillStyle = C.target;
+    ctx.beginPath(); ctx.arc(sx(tg.x), sy(tg.y), 3, 0, Math.PI * 2); ctx.fill();
+
+    // Trail behind the ship.
+    if (trail.length > 2) {
+      ctx.strokeStyle = "rgba(255,154,60,0.35)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx(trail[0]), sy(trail[1]));
+      for (let i = 2; i < trail.length; i += 2) ctx.lineTo(sx(trail[i]), sy(trail[i + 1]));
+      ctx.lineTo(sx(ship.x), sy(ship.y));
+      ctx.stroke();
+    }
+
+    // While aiming: the predicted path (gold if it reaches the ring), the burn arrow and its size.
+    const b = currentBurn();
+    if (aim) {
+      const after = { ...ship, vx: ship.vx + (b?.vx ?? 0), vy: ship.vy + (b?.vy ?? 0) };
+      const pr = predict(level, after, 7);
+      const hit = pr.end?.type === "target";
+      ctx.strokeStyle = hit ? C.good : C.path;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([3, 7]);
+      ctx.beginPath();
+      ctx.moveTo(sx(ship.x), sy(ship.y));
+      for (let i = 0; i < pr.pts.length; i += 2) ctx.lineTo(sx(pr.pts[i]), sy(pr.pts[i + 1]));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (pr.end && pr.end.type !== "target") {
+        const ex = sx(pr.pts[pr.pts.length - 2]), ey = sy(pr.pts[pr.pts.length - 1]);
+        ctx.strokeStyle = C.bad;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(ex - 6, ey - 6); ctx.lineTo(ex + 6, ey + 6); ctx.moveTo(ex + 6, ey - 6); ctx.lineTo(ex - 6, ey + 6); ctx.stroke();
+      }
+      if (b) {
+        const len = 26 + (b.dv / MAX_BURN) * 70;
+        const ux = b.vx / b.dv, uy = b.vy / b.dv;
+        const x1 = sx(ship.x) + ux * len, y1 = sy(ship.y) + uy * len;
+        ctx.strokeStyle = C.ship;
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(sx(ship.x), sy(ship.y)); ctx.lineTo(x1, y1); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1 - ux * 10 - uy * 6, y1 - uy * 10 + ux * 6); ctx.lineTo(x1 - ux * 10 + uy * 6, y1 - uy * 10 - ux * 6); ctx.closePath();
+        ctx.fillStyle = C.ship; ctx.fill();
+        ctx.font = `600 14px ${css.getPropertyValue("--mono")}`;
+        ctx.textAlign = "center";
+        ctx.fillStyle = C.ink;
+        const label = `Δv ${fmt(b.dv)} m/s${hit ? "  ✓ on target" : ""}`;
+        const ly = Math.max(96, Math.min(h - 100, aim.y - 44));
+        ctx.fillText(label, Math.max(110, Math.min(w - 110, aim.x)), ly);
+      }
+    }
+
+    // The ship: a small arrowhead pointing along its motion (or up while docked).
+    const sp = Math.hypot(ship.vx, ship.vy);
+    const ang = sp > 1 ? Math.atan2(ship.vy, ship.vx) : -Math.PI / 2;
+    ctx.save();
+    ctx.translate(sx(ship.x), sy(ship.y));
+    ctx.rotate(ang);
+    ctx.fillStyle = C.ship;
+    ctx.beginPath(); ctx.moveTo(11, 0); ctx.lineTo(-7, -7); ctx.lineTo(-3, 0); ctx.lineTo(-7, 7); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    if (phase === "ready" && !aim) {
+      ctx.strokeStyle = `rgba(255,154,60,${0.35 + 0.25 * Math.sin(t * 3)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(sx(ship.x), sy(ship.y), 18 + 3 * Math.sin(t * 3), 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  // ---------------------------------------------------------------- boot (keeps your mission across live updates)
+  window.addEventListener("resize", resize);
+  function start(data) {
+    resize();
+    const first = LEVELS.findIndex((_, i) => !progress[i]);
+    load(Number.isInteger(data?.level) ? data.level : first < 0 ? 0 : first);
+    requestAnimationFrame(frame);
+  }
+  window.claude?.hot?.snapshot?.(() => ({ level: levelIndex }));
+  window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+})();
+</script>
